@@ -3,12 +3,15 @@ from CoolProp.CoolProp import PropsSI
 from thermo import cycle, FLUIDS
 from sim import simulate, summary, validation
 from anim import show
+import live
 
+# Page setup and main menu.
 st.set_page_config("Cold Chain", "❄️", layout="wide")
-page = st.sidebar.radio("Main menu", ["Basic lab","Advanced lab","Missions","Compare","Investigations","Validation","Assumptions"])
+page = st.sidebar.radio("Main menu", ["Free play (live)","Basic lab","Advanced lab","Missions","Compare","Investigations","Validation","Assumptions"])
 st.title("❄️ Cold Chain")
 st.caption("Keep a rural clinic's vaccines cold with a solar-powered refrigeration cycle.")
 
+# P-h and T-s diagrams: saturation dome, cycle path and numbered states.
 def diagrams(c, fluid):
     S = c['states']; tc = PropsSI('Tcrit', fluid)
     Ts = np.linspace(225, tc-.5, 80)
@@ -31,6 +34,7 @@ def diagrams(c, fluid):
         fig.update_layout(title=f"{'P-h' if yk=='P' else 'T-s'} diagram", xaxis_title=X, yaxis_title=Y, yaxis_type="log" if yk=='P' else "linear")
         st.plotly_chart(fig)
 
+# Operating-condition widgets. The key keeps separate pages and cases independent.
 def controls(key, full=True):
     a,b,c = st.columns(3)
     p = dict(Te=a.slider("Evaporator temperature (C)",-25,0,-10,key=key+"e"),
@@ -45,6 +49,7 @@ def controls(key, full=True):
                  thermostat=c.toggle("Thermostat",True,key=key+"t"))
     return p
 
+# Performance metrics and operating-limit warnings after a run.
 def feedback(df):
     r = summary(df); cols = st.columns(4)
     for col,k in zip(cols, ["Time in 2-8 C (%)","Compressor energy (Wh)","Average COP","Energy residual (%)"]):
@@ -54,12 +59,16 @@ def feedback(df):
     if r["Battery flat (min)"]: st.error("Battery ran flat.")
     if df.T2.max() > 80: st.warning("Compressor discharge above 80 C limit.")
 
+# Time histories over the simulated day.
 def plots(df):
     for title, cols in [("Temperature (C)",["T","Tamb","T2"]),("Pressure (kPa)",["Pe","Pc"]),
                         ("Refrigerant mass flow (g/s)",["mdot"]),("Energy rates (W)",["Q","W","QH","leak","sun"]),("Battery (Wh)",["battery"])]:
         st.plotly_chart(px.line(df, x="t", y=cols, title=title, labels={"t":"Hours after 06:00"}))
 
-if page == "Basic lab":
+# Basic lab: one steady operating point.
+if page == "Free play (live)":
+    live.page()
+elif page == "Basic lab":
     p = controls("b", False)
     Tc = st.slider("Condenser temperature (C)",30,60,45)
     c = cycle(p['Te'], float(Tc), p['eta'], p['fluid'])
@@ -69,11 +78,13 @@ if page == "Basic lab":
     show([dict(Q=Q,W=W,QH=Q+W,x=c['x4'],T=5,hour=12,sun=0,battery=0)])
     st.dataframe(pd.DataFrame(c['states']).round(3), hide_index=True)
     diagrams(c, p['fluid'])
+# Advanced lab: transient day with playback (every 10th minute is animated).
 elif page == "Advanced lab":
     st.write("Set up a 24-hour day, then play it back.")
     df = simulate(**controls("a")); feedback(df)
     show(df.iloc[::10][["Q","W","QH","x","T","hour","sun","battery"]].to_dict("records"))
     plots(df); st.download_button("Download data", df.to_csv(index=False), "day.csv")
+# Missions: fixed weather, judged on engineering criteria.
 elif page == "Missions":
     m = st.selectbox("Mission", ["Sunny day: keep doses safe","Heat wave (44 C)","Cloudy day (70% cloud)","Frugal: safe under 800 Wh"])
     p = controls("g")
@@ -86,6 +97,7 @@ elif page == "Missions":
         if ok: st.success("Mission complete."); st.balloons()
         else: st.error("Mission failed. Check the warnings and try another strategy.")
         show(df.iloc[::10][["Q","W","QH","x","T","hour","sun","battery"]].to_dict("records"))
+# Compare: two independent cases and their differences.
 elif page == "Compare":
     runs = {}
     for n in "AB":
@@ -93,6 +105,7 @@ elif page == "Compare":
     st.dataframe(pd.DataFrame({n:summary(d) for n,d in runs.items()}).assign(Difference=lambda x:x.B-x.A).round(3))
     for y in ["T","W","battery","Pc"]:
         st.plotly_chart(px.line(pd.DataFrame({n:d[y].values for n,d in runs.items()}, index=runs['A'].t), title=y))
+# Investigations: vary one parameter and keep the others at base values.
 elif page == "Investigations":
     sweeps = {"Evaporator temperature":("Te",[-25,-20,-15,-10,-5]),"Flow rate":("mdot",[1,1.5,2,3,4]),
               "Compressor efficiency":("eta",[.4,.5,.6,.7,.8,.9]),"Peak air temperature":("peak",[28,32,36,40,44]),"Refrigerant":("fluid",FLUIDS)}
@@ -102,10 +115,12 @@ elif page == "Investigations":
     for y in ["Time in 2-8 C (%)","Compressor energy (Wh)","Average COP"]:
         st.plotly_chart(px.line(res, x=name, y=y, markers=True))
     st.download_button("Download results", res.to_csv(index=False), "investigation.csv")
+# Validation: numerical and conservation checks.
 elif page == "Validation":
     st.dataframe(validation(), hide_index=True)
     st.write("Mass: the loop is sealed and steady, so the same flow enters and leaves each device (imposed by the model, not an independent test). Stored refrigerant mass is constant.")
 else:
+    # Assumptions page.
     st.markdown("""- Steady flow in compressor, condenser, valve and evaporator at each instant; only the fridge and battery store energy.
 - Saturated vapor at state 1, saturated liquid at state 3, throttling with h4 = h3, no pipe pressure drop.
 - Condenser runs 12 K above air temperature. Fridge is one uniform thermal mass of 200 kJ/K.
