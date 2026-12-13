@@ -9,6 +9,16 @@ FAULTS = {"Compressor failure": "compressor", "Condenser overheating": "condense
 CHALLENGES = ["Free play", "Keep 2-8 C all day (save every vial)", "Cool the fridge to 5 C and hold it for 1 hour",
               "Efficiency: save 9+ vials using under 800 Wh"]
 
+CSS = """<style>
+.tiles{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 10px}
+.tile{flex:1;min-width:120px;background:#132c4a;border:1px solid #2f5d8a;border-radius:6px;padding:8px 10px}
+.tile b{display:block;font-size:17px;color:#4cd6ff;white-space:nowrap}.tile span{font-size:12px;color:#9db3cc}
+.panel{color:#eef6ff;background:#0f2744;border:1px solid #2f5d8a;border-radius:6px;padding:10px}
+.cnt{display:flex;justify-content:space-around;text-align:center;margin-bottom:8px}
+.cnt b{display:block;font-size:26px}.cnt span{font-size:11px;color:#9db3cc}
+.ev{font-size:12px;border-top:1px solid #2f5d8a;padding:5px 0}
+</style>"""
+
 def reset():
     st.session_state.live = dict(t=0.0, T=5.0, B=150.0, door=0, rows=[], bad=0, E=0.0, Qs=0.0,
                                  inr=0, n=0, hold=0, fault=None, charge=1.0, prev=None, note="", run=False)
@@ -70,6 +80,7 @@ def info(n, s, p):
 def page():
     if "live" not in st.session_state: reset()
     s = st.session_state.live
+    st.markdown(CSS, unsafe_allow_html=True)
     b = st.columns(5)
     if b[0].button("▶ Start", type="primary"): s['run'] = True
     if b[1].button("⏸ Pause"): s['run'] = False
@@ -97,7 +108,31 @@ def page():
         vials = max(0, 10 - s['bad']//30)      # game rule: one vial spoils per 30 min out of range
         n.update(vials=vials, info=info(n, s, p), running=s['run'],
                  fault=next((k for k, v in FAULTS.items() if v == s['fault']), None))
-        show_live(n)
+        s.setdefault('log', []); s.setdefault('alarms', set())
+        clock = f"{int((6 + s['t']) % 24):02d}:{int(((6 + s['t']) % 1) * 60):02d}"
+        flt = next((k for k, v in FAULTS.items() if v == s['fault']), None)
+        faults = ({f"Fault: {flt}"} if flt else set()) | ({"Fridge out of 2-8 C"} if not 2 <= n['T'] <= 8 else set())
+        warns = set()
+        if n['T2'] > 85: warns.add("Discharge above 85 C")
+        if n['battery'] < 50: warns.add("Battery low")
+        if n['door']: warns.add("Fridge door open")
+        now_set = faults | warns
+        for a_ in sorted(now_set - s['alarms']): s['log'].append(("ALARM", clock, a_))
+        for a_ in sorted(s['alarms'] - now_set): s['log'].append(("CLEARED", clock, a_))
+        s['alarms'] = now_set
+        tiles = [("Fridge temperature", f"{n['T']:.1f} °C"), ("Evaporator", f"{p['Te']} °C / {n['Pl']:.0f} kPa"),
+                 ("Condenser", f"{n['T3']:.0f} °C / {n['Ph']:.0f} kPa"), ("Refrigerant flow", f"{n['flow']:.2f} g/s"),
+                 ("Cooling power", f"{n['Q']:.0f} W"), ("COP", f"{n['cop']:.2f}")]
+        st.markdown('<div class="tiles">' + ''.join(f'<div class="tile"><b>{v}</b><span>{k}</span></div>' for k, v in tiles) + '</div>', unsafe_allow_html=True)
+        left, right = st.columns([3, 1.4])
+        with left: show_live(n)
+        with right:
+            norm = 0 if now_set else 1
+            ev = ''.join(f'<div class="ev"><b style="color:{"#ff6b57" if k == "ALARM" else "#63e6a8"}">{k}</b> {t} {m}</div>'
+                         for k, t, m in reversed(s['log'][-7:])) or '<div class="ev">No events yet</div>'
+            st.markdown(f'<div class="panel"><b>Alarm status</b><div class="cnt"><div><b style="color:#63e6a8">{norm}</b><span>Normal</span></div>'
+                        f'<div><b style="color:#ffb627">{len(warns)}</b><span>Warnings</span></div>'
+                        f'<div><b style="color:#ff6b57">{len(faults)}</b><span>Faults</span></div></div>{ev}</div>', unsafe_allow_html=True)
         settings = tuple(p.values())
         if s['prev'] and s['prev'][0] != settings:
             o = s['prev'][1]
@@ -121,6 +156,11 @@ def page():
         elif s['t'] >= 23.99:
             win = {CHALLENGES[1]: vials == 10, CHALLENGES[3]: vials >= 9 and s['E'] < 800}.get(ch, True)
             st.success(f"Day complete: {vials}/10 vials, {s['E']:.0f} Wh, average COP {cop:.2f}." + (" Challenge won!" if win else " Challenge not met."))
+        st.subheader("Sensor readings")
+        st.dataframe(pd.DataFrame({"Point": ["1 Compressor inlet", "2 Compressor outlet", "3 Condenser outlet", "4 Evaporator inlet"],
+                     "Temp (°C)": [round(n[k], 1) for k in ('T1', 'T2', 'T3', 'T4')],
+                     "Pressure (kPa)": [round(x) for x in (n['Pl'], n['Ph'], n['Ph'], n['Pl'])],
+                     "Enthalpy (kJ/kg)": [round(x, 1) for x in n['h']]}), hide_index=True)
         with st.expander("How these numbers are calculated"):
             h = n['h']; md = n['flow']
             st.markdown(f"""
