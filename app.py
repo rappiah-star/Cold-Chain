@@ -92,11 +92,22 @@ elif page == "Missions":
     if "Cloudy" in m: p['cloud'] = .7
     st.info("Goal: stay at 2-8 C for at least 99% of the day with no flat battery. Mission weather overrides the sliders.")
     if st.button("Run mission", type="primary"):
-        df = simulate(**p); r = summary(df); feedback(df)
+        df = simulate(**p); r = summary(df)
         ok = r["Time in 2-8 C (%)"]>=99 and not r["Battery flat (min)"] and ("Frugal" not in m or r["Compressor energy (Wh)"]<=800)
-        if ok: st.success("Mission complete."); st.balloons()
-        else: st.error("Mission failed. Check the warnings and try another strategy.")
-        show(df.iloc[::10][["Q","W","QH","x","T","hour","sun","battery"]].to_dict("records"))
+        st.session_state.mission = dict(df=df, p=p, ok=ok, name=m)
+        st.session_state.pop("mis_anim_i", None); st.session_state["mis_anim_run"] = False
+    M = st.session_state.get("mission")
+    if M and M["name"] == m:               # keep the result on screen while the animation is played
+        feedback(M["df"])
+        if M["ok"]:
+            st.success("Mission complete.")
+            if st.session_state.get("mis_done") != m: st.balloons()
+            st.session_state["mis_done"] = m
+        else:
+            st.error("Mission failed. Check the warnings and try another strategy.")
+            st.session_state["mis_done"] = None
+        st.subheader("Watch your mission play out")
+        live.playback(M["df"], M["p"], "mis_anim")
 # Compare: two independent cases and their differences.
 elif page == "Compare":
     runs = {}
