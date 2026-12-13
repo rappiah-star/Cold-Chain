@@ -141,5 +141,5 @@ export default function({data, parentElement}){
 """
 _component = st.components.v2.component("cold_chain_live3", html=HTML, js=JS)
 
-def show_live(data):
-    _component(data=data, key="live_animation", height=680)
+def show_live(data, key="live_animation"):
+    _component(data=data, key=key, height=680)

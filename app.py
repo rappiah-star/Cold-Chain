@@ -75,14 +75,14 @@ elif page == "Basic lab":
     Q, W = p['mdot']*c['qL'], p['mdot']*c['w']
     for col,(k,v) in zip(st.columns(4), [("Cooling (W)",Q),("Compressor (W)",W),("Heat rejected (W)",Q+W),("COP",c['cop'])]):
         col.metric(k, f"{v:.2f}")
-    show([dict(Q=Q,W=W,QH=Q+W,x=c['x4'],T=5,hour=12,sun=0,battery=0)])
+    live.view(live.frame(c, dict(eta=p['eta'], Te=p['Te']), float(Tc), Q, W, 5.0, 27.0, 12.0), "basic_anim")
     st.dataframe(pd.DataFrame(c['states']).round(3), hide_index=True)
     diagrams(c, p['fluid'])
 # Advanced lab: transient day with playback (every 10th minute is animated).
 elif page == "Advanced lab":
     st.write("Set up a 24-hour day, then play it back.")
-    df = simulate(**controls("a")); feedback(df)
-    show(df.iloc[::10][["Q","W","QH","x","T","hour","sun","battery"]].to_dict("records"))
+    controls_p = controls("a"); df = simulate(**controls_p); feedback(df)
+    live.playback(df, controls_p, "adv_anim")
     plots(df); st.download_button("Download data", df.to_csv(index=False), "day.csv")
 # Missions: fixed weather, judged on engineering criteria.
 elif page == "Missions":

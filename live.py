@@ -180,3 +180,52 @@ def page():
             for i, y in enumerate(["Fridge (C)", "Condenser (kPa)", "Power (W)", "Battery (Wh)"]):
                 k[i % 2].plotly_chart(px.line(df, x="Hours", y=y), key=f"p{i}")
     monitor()
+
+
+# ---- Shared helpers so the Basic and Advanced labs use the same detailed animation ----
+def frame(c, p, Tc, Q, W, T, Ta, hour, sun=0.0, battery=0.0, vials=10, door=False, running=True):
+    """Build the data dict the cutaway animation expects from a solved cycle c (see thermo.cycle)."""
+    S = c['states']; qL = c['qL']
+    n = dict(Q=Q, W=W, QH=Q+W, x=c['x4'], T=T, Ta=Ta, hour=hour, sun=sun, battery=battery,
+             flow=Q/qL if qL else 0.0, door=door, cop=c['cop'], carnot=c['carnot'], qL=qL, w=c['w'], qH=c['qH'], Tc=Tc,
+             T1=S[0]['T'], T2=S[1]['T'], T3=S[2]['T'], T4=S[3]['T'], Pl=S[0]['P'], Ph=S[1]['P'],
+             h=[x['h'] for x in S], running=running and Q > 0, fault=None, vials=vials)
+    n['info'] = info(n, None, p)
+    return n
+
+
+def view(n, key):
+    """KPI tiles + the cutaway animation (used by Basic and Advanced labs)."""
+    st.markdown(CSS, unsafe_allow_html=True)
+    tiles = [("Fridge temperature", f"{n['T']:.1f} °C"), ("Evaporator", f"{n['T4']:.0f} °C / {n['Pl']:.0f} kPa"),
+             ("Condenser", f"{n['T3']:.0f} °C / {n['Ph']:.0f} kPa"), ("Refrigerant flow", f"{n['flow']:.2f} g/s"),
+             ("Cooling power", f"{n['Q']:.0f} W"), ("COP", f"{n['cop']:.2f}")]
+    st.markdown('<div class="tiles">' + ''.join(f'<div class="tile"><b>{v}</b><span>{k}</span></div>' for k, v in tiles) + '</div>',
+                unsafe_allow_html=True)
+    show_live(n, key)
+
+
+def playback(df, p, key):
+    """Play back the simulated 24 h day: the same detailed fridge, driven by the results table."""
+    fr = df.iloc[::10].reset_index(drop=True)
+    ss = st.session_state
+    ss.setdefault(key + "_i", 0); ss.setdefault(key + "_run", False)
+    b = st.columns([1, 1, 1, 5])
+    if b[0].button("▶ Play", key=key + "p"): ss[key + "_run"] = True
+    if b[1].button("⏸ Pause", key=key + "s"): ss[key + "_run"] = False
+    if b[2].button("⟲ Reset", key=key + "r"): ss[key + "_run"] = False; ss[key + "_i"] = 0
+    @st.fragment(run_every=1 if ss[key + "_run"] else None)
+    def go():
+        if ss[key + "_run"] and ss[key + "_i"] < len(fr) - 1: ss[key + "_i"] += 1
+        i = min(ss[key + "_i"], len(fr) - 1)
+        i = st.slider("Time of day (drag to scrub)", 0, len(fr) - 1, i, format="step %d", key=key + "_sl") if not ss[key + "_run"] else i
+        ss[key + "_i"] = i
+        r = fr.iloc[i]
+        Tc = round(float(r.Tamb) + 12, 1)
+        c = cycle(p['Te'], Tc, p['eta'], p['fluid'])
+        bad = int(((fr['T'][:i+1] < 2) | (fr['T'][:i+1] > 8)).sum()) * 10
+        n = frame(c, p, Tc, float(r.Q), float(r.W), float(r['T']), float(r.Tamb), float(r.hour), float(r.sun),
+                  float(r.battery), max(0, 10 - bad // 30), door=bool(r.leak > 150))
+        view(n, key + "_cv")
+        st.caption(f"{int(r.hour):02d}:00 · vials saved {n['vials']}/10 · battery {r.battery:.0f} Wh · sun {r.sun:.0f} W")
+    go()
