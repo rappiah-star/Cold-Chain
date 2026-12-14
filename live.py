@@ -3,6 +3,7 @@ import random, pandas as pd, streamlit as st, plotly.express as px
 from thermo import cycle
 from sim import ambient, solar, C, UA, UA_DOOR, UA_EVAP, BATT
 from live_anim import show_live
+import diag, plotly.graph_objects as pgo
 
 FAULTS = {"Compressor failure": "compressor", "Condenser overheating": "condenser",
           "Refrigerant leak": "leak", "Valve blockage": "valve"}
@@ -106,7 +107,7 @@ def page():
         if s['run'] and s['t'] < 23.99: advance(s, p)
         n = instant(s, p)
         vials = max(0, 10 - s['bad']//30)      # game rule: one vial spoils per 30 min out of range
-        n.update(vials=vials, info=info(n, s, p), running=s['run'],
+        n.update(vials=vials, info=info(n, s, p), running=s['run'] and n['Q'] > 0,
                  fault=next((k for k, v in FAULTS.items() if v == s['fault']), None))
         s.setdefault('log', []); s.setdefault('alarms', set())
         clock = f"{int((6 + s['t']) % 24):02d}:{int(((6 + s['t']) % 1) * 60):02d}"
@@ -125,7 +126,7 @@ def page():
                  ("Cooling power", f"{n['Q']:.0f} W"), ("COP", f"{n['cop']:.2f}")]
         st.markdown('<div class="tiles">' + ''.join(f'<div class="tile"><b>{v}</b><span>{k}</span></div>' for k, v in tiles) + '</div>', unsafe_allow_html=True)
         left, right = st.columns([3, 1.4])
-        with left: show_live(n)
+        with left: show_live(n, 'live_animation', lambda o: s.__setitem__('door', 10 if o else 0))
         with right:
             norm = 0 if now_set else 1
             ev = ''.join(f'<div class="ev"><b style="color:{"#ff6b57" if k == "ALARM" else "#63e6a8"}">{k}</b> {t} {m}</div>'
@@ -133,6 +134,8 @@ def page():
             st.markdown(f'<div class="panel"><b>Alarm status</b><div class="cnt"><div><b style="color:#63e6a8">{norm}</b><span>Normal</span></div>'
                         f'<div><b style="color:#ffb627">{len(warns)}</b><span>Warnings</span></div>'
                         f'<div><b style="color:#ff6b57">{len(faults)}</b><span>Faults</span></div></div>{ev}</div>', unsafe_allow_html=True)
+        st.subheader("Cycle diagrams (live)")
+        diag.show(p['Te'], n['Tc'], p['eta'], 'R134a', "free_dg", n['flow'])
         settings = tuple(p.values())
         if s['prev'] and s['prev'][0] != settings:
             o = s['prev'][1]
@@ -183,13 +186,13 @@ def page():
 
 
 # ---- Shared helpers so the Basic and Advanced labs use the same detailed animation ----
-def frame(c, p, Tc, Q, W, T, Ta, hour, sun=0.0, battery=0.0, vials=10, door=False, running=True):
+def frame(c, p, Tc, Q, W, T, Ta, hour, sun=0.0, battery=0.0, vials=10, door=False, running=True, fault=None):
     """Build the data dict the cutaway animation expects from a solved cycle c (see thermo.cycle)."""
     S = c['states']; qL = c['qL']
     n = dict(Q=Q, W=W, QH=Q+W, x=c['x4'], T=T, Ta=Ta, hour=hour, sun=sun, battery=battery,
              flow=Q/qL if qL else 0.0, door=door, cop=c['cop'], carnot=c['carnot'], qL=qL, w=c['w'], qH=c['qH'], Tc=Tc,
              T1=S[0]['T'], T2=S[1]['T'], T3=S[2]['T'], T4=S[3]['T'], Pl=S[0]['P'], Ph=S[1]['P'],
-             h=[x['h'] for x in S], running=running and Q > 0, fault=None, vials=vials)
+             h=[x['h'] for x in S], running=running and Q > 0, fault=fault, vials=vials)
     n['info'] = info(n, None, p)
     return n
 
@@ -221,11 +224,69 @@ def playback(df, p, key):
         i = st.slider("Time of day (drag to scrub)", 0, len(fr) - 1, i, format="step %d", key=key + "_sl") if not ss[key + "_run"] else i
         ss[key + "_i"] = i
         r = fr.iloc[i]
-        Tc = round(float(r.Tamb) + 12, 1)
+        fname = next((k for k, v in FAULTS.items() if v == r.fault), None)
+        Tc = round(float(r.Tamb) + 12 + (18 if r.fault == 'condenser' else 0), 1)
         c = cycle(p['Te'], Tc, p['eta'], p['fluid'])
         bad = int(((fr['T'][:i+1] < 2) | (fr['T'][:i+1] > 8)).sum()) * 10
         n = frame(c, p, Tc, float(r.Q), float(r.W), float(r['T']), float(r.Tamb), float(r.hour), float(r.sun),
-                  float(r.battery), max(0, 10 - bad // 30), door=bool(r.leak > 150))
+                  float(r.battery), max(0, 10 - bad // 30), door=bool(r.leak > 150), fault=fname)
         view(n, key + "_cv")
+        diag.show(p['Te'], Tc, p['eta'], p['fluid'], key + "_dg", n['flow'])
+        h = fr.iloc[:i+1]
+        fg = pgo.Figure()
+        fg.add_hrect(y0=2, y1=8, fillcolor="rgba(99,230,168,.12)", line_width=0)
+        fg.add_scatter(x=h.t, y=h['T'], name="Fridge (°C)", line=dict(color="#4cd6ff", width=3))
+        fg.add_scatter(x=h.t, y=h.Tamb, name="Outdoor (°C)", line=dict(color="#ffb627"))
+        fg.add_scatter(x=[r.t], y=[r['T']], mode="markers", showlegend=False, marker=dict(size=12, color="#fff"))
+        fg.update_xaxes(range=[0, 24], title="Hours after 06:00"); fg.update_yaxes(range=[0, 45], title="°C")
+        fg.update_layout(title="Temperature history (builds up as the day plays)", height=300, margin=dict(l=10, r=10, t=40, b=10), uirevision=key)
+        st.plotly_chart(fg, key=key + "_hist", width='stretch')
+        out = ((fr['T'][:i+1] < 2) | (fr['T'][:i+1] > 8)).to_numpy()
+        log = []
+        for j in range(1, len(out)):
+            if out[j] != out[j-1]:
+                hh = 6 + fr.t.iloc[j]
+                log.append(("ALARM" if out[j] else "CLEARED", f"{int(hh % 24):02d}:{int((hh % 1)*60):02d}", "Fridge out of 2-8 C"))
+        fl = fr['fault'][:i+1].tolist()
+        for j in range(1, len(fl)):
+            if fl[j] != fl[j-1]:
+                hh = 6 + fr.t.iloc[j]; nm = next((k for k, v in FAULTS.items() if v == (fl[j] or fl[j-1])), "")
+                log.append(("ALARM" if fl[j] else "CLEARED", f"{int(hh % 24):02d}:{int((hh % 1)*60):02d}", "Fault: " + nm))
+        log.sort(key=lambda e: e[1])
+        scada(n, log)
+        with st.expander("How these numbers are calculated"): explain(n, p['eta'])
         st.caption(f"{int(r.hour):02d}:00 · vials saved {n['vials']}/10 · battery {r.battery:.0f} Wh · sun {r.sun:.0f} W")
     go()
+
+
+def scada(n, log=None):
+    """SCADA-style alarm panel (counts + event log) and sensor table for one frame."""
+    faults = ({"Fridge out of 2-8 C"} if not 2 <= n['T'] <= 8 else set()) | ({f"Fault: {n['fault']}"} if n.get('fault') else set())
+    warns = {w for w, on in (("Discharge above 85 C", n['T2'] > 85), ("Battery low", n['battery'] < 50 and n['battery'] > -1 and n.get('hour') is not None and n['battery'] < 50),
+                             ("Fridge door open", bool(n['door']))) if on}
+    norm = 0 if faults | warns else 1
+    ev = ''.join(f'<div class="ev"><b style="color:{"#ff6b57" if k == "ALARM" else "#63e6a8"}">{k}</b> {t} {m}</div>'
+                 for k, t, m in reversed((log or [])[-7:])) or '<div class="ev">No events yet</div>'
+    left, right = st.columns([1.4, 1])
+    with left:
+        st.dataframe(pd.DataFrame({"Point": ["1 Compressor inlet", "2 Compressor outlet", "3 Condenser outlet", "4 Evaporator inlet"],
+                     "Temp (°C)": [round(n[k], 1) for k in ('T1', 'T2', 'T3', 'T4')],
+                     "Pressure (kPa)": [round(x) for x in (n['Pl'], n['Ph'], n['Ph'], n['Pl'])],
+                     "Enthalpy (kJ/kg)": [round(x, 1) for x in n['h']]}), hide_index=True)
+    with right:
+        st.markdown(f'<div class="panel"><b>Alarm status</b><div class="cnt"><div><b style="color:#63e6a8">{norm}</b><span>Normal</span></div>'
+                    f'<div><b style="color:#ffb627">{len(warns)}</b><span>Warnings</span></div>'
+                    f'<div><b style="color:#ff6b57">{len(faults)}</b><span>Faults</span></div></div>{ev}</div>', unsafe_allow_html=True)
+
+
+def explain(n, eta):
+    """Worked calculation for the current frame (same equations as the Free play page)."""
+    h = n['h']
+    st.markdown(f"""
+- States (CoolProp): h1 = {h[0]:.1f}, h2 = {h[1]:.1f}, h3 = h4 = {h[2]:.1f} kJ/kg; h2 = h1 + (h2s − h1)/η with η = {eta:.2f}.
+- Refrigeration effect qL = h1 − h4 = **{n['qL']:.1f} kJ/kg**; work w = h2 − h1 = **{n['w']:.1f} kJ/kg**; heat rejected qH = h2 − h3 = **{n['qH']:.1f} kJ/kg** = qL + w.
+- Cooling Q = ṁ·qL = {n['flow']:.2f} g/s × {n['qL']:.1f} = **{n['Q']:.0f} W**; compressor power W = ṁ·w = **{n['W']:.0f} W**; heat rejected = **{n['QH']:.0f} W**.
+- COP = qL / w = **{n['cop']:.2f}**; Carnot limit = Te/(Tc − Te) = {n['carnot']:.2f}.
+- Fridge: C·dT/dt = UA(Tair − T) − Q, with C = 200 kJ/K and UA = 4 W/K (20 W/K with the door open).
+- Battery: dE/dt = solar − compressor power = {n['sun']:.0f} − {n['W']:.0f} W.
+""")

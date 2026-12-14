@@ -3,7 +3,7 @@ from CoolProp.CoolProp import PropsSI
 from thermo import cycle, FLUIDS
 from sim import simulate, summary, validation
 from anim import show
-import live
+import live, diag
 
 # Page setup and main menu.
 st.set_page_config("Cold Chain", "❄️", layout="wide")
@@ -39,14 +39,19 @@ def controls(key, full=True):
     a,b,c = st.columns(3)
     p = dict(Te=a.slider("Evaporator temperature (C)",-25,0,-10,key=key+"e"),
              mdot=b.slider("Refrigerant flow (g/s)",.5,4.0,2.0,.1,key=key+"m"),
-             eta=c.slider("Compressor efficiency",.4,.9,.7,key=key+"n"),
+             eta=c.slider("Compressor efficiency (0 to 1)",.4,.9,.7,key=key+"n"),
              fluid=a.selectbox("Refrigerant",FLUIDS,key=key+"f"),
              peak=b.slider("Peak air temperature (C)",25,45,36,key=key+"p"))
     if full:
-        p.update(cloud=c.slider("Cloud cover",0.0,1.0,0.0,key=key+"c"),
-                 doors=a.slider("Door openings",0,12,4,key=key+"d"),
+        p.update(cloud=c.slider("Cloud cover (0 to 1)",0.0,1.0,0.0,key=key+"c"),
+                 doors=a.slider("Door openings (per day)",0,12,4,key=key+"d"),
                  on=b.toggle("Compressor power",True,key=key+"o"),
                  thermostat=c.toggle("Thermostat",True,key=key+"t"))
+        fnames = ["No fault"] + list(live.FAULTS)
+        fa = a.selectbox("Equipment fault", fnames, key=key+"fa")
+        p.update(fault=live.FAULTS.get(fa),
+                 fault_hour=float(b.slider("Fault starts at (clock hour)", 6, 23, 12, key=key+"fh")),
+                 fault_len=float(c.slider("Fault lasts (hours)", 1, 8, 2, key=key+"fl")))
     return p
 
 # Performance metrics and operating-limit warnings after a run.
@@ -69,15 +74,41 @@ def plots(df):
 if page == "Free play (live)":
     live.page()
 elif page == "Basic lab":
+    ss = st.session_state; ss.setdefault("basic_run", True)
+    bb = st.columns(4)
+    if bb[0].button("▶ Start", type="primary", key="b_start"): ss.basic_run = True
+    if bb[1].button("⏸ Pause", key="b_pause"): ss.basic_run = False
+    if bb[2].button("↺ Reset", key="b_reset"):
+        for k in ("be", "bm", "bn", "bf", "bp", "bTc"): ss.pop(k, None)
+        ss.basic_run = True; st.rerun()
+    bb[3].write("**Running**" if ss.basic_run else "**Paused**")
     p = controls("b", False)
-    Tc = st.slider("Condenser temperature (C)",30,60,45)
+    fa = st.selectbox("Equipment fault", ["No fault"] + list(live.FAULTS), key="bfault")
+    fcode = live.FAULTS.get(fa)
+    Tc = st.slider("Condenser temperature (C)",30,60,45,key="bTc")
+    Tc = float(Tc) + (18 if fcode == 'condenser' else 0)                    # condenser fault: +18 K
+    flow = p['mdot']*(0.25 if fcode == 'valve' else 1.0)*(0.5 if fcode == 'leak' else 1.0)   # valve 25 %, leak 50 % charge
+    if fcode == 'compressor': flow = 0.0
     c = cycle(p['Te'], float(Tc), p['eta'], p['fluid'])
-    Q, W = p['mdot']*c['qL'], p['mdot']*c['w']
+    Q, W = flow*c['qL'], flow*c['w']
     for col,(k,v) in zip(st.columns(4), [("Cooling (W)",Q),("Compressor (W)",W),("Heat rejected (W)",Q+W),("COP",c['cop'])]):
         col.metric(k, f"{v:.2f}")
-    live.view(live.frame(c, dict(eta=p['eta'], Te=p['Te']), float(Tc), Q, W, 5.0, 27.0, 12.0), "basic_anim")
+    live.view(live.frame(c, dict(eta=p['eta'], Te=p['Te']), float(Tc), Q, W, 5.0, 27.0, 12.0, running=ss.basic_run, fault=fa if fcode else None), "basic_anim")
     st.dataframe(pd.DataFrame(c['states']).round(3), hide_index=True)
-    diagrams(c, p['fluid'])
+    with st.expander("How these numbers are calculated", expanded=True):
+        S = c['states']
+        st.markdown(f"""
+1. **State 1** (saturated vapor leaving the evaporator at {p['Te']} °C): P1 = {S[0]['P']:.0f} kPa, h1 = {S[0]['h']:.1f} kJ/kg, s1 = {S[0]['s']:.3f} kJ/kg·K.
+2. **State 2** (compressor exit): isentropic h2s found at s = s1 and P = {S[1]['P']:.0f} kPa, then h2 = h1 + (h2s − h1)/η with η = {p['eta']:.2f}, giving h2 = {S[1]['h']:.1f} kJ/kg and T2 = {S[1]['T']:.0f} °C.
+3. **State 3** (saturated liquid leaving the condenser at {Tc} °C): h3 = {S[2]['h']:.1f} kJ/kg.
+4. **State 4** (expansion valve): throttling has no work or heat, so **h4 = h3** = {S[3]['h']:.1f} kJ/kg. The vapor fraction after the valve is x4 = {c['x4']:.2f}.
+5. **Refrigeration effect** qL = h1 − h4 = **{c['qL']:.1f} kJ/kg**; **compressor work** w = h2 − h1 = **{c['w']:.1f} kJ/kg**; **heat rejected** qH = h2 − h3 = **{c['qH']:.1f} kJ/kg** (= qL + w, energy balance).
+6. **Power**: cooling Q = ṁ·qL = {p['mdot']} g/s × {c['qL']:.1f} = **{Q:.0f} W**; compressor W = ṁ·w = **{W:.0f} W**.
+7. **COP** = qL / w = **{c['cop']:.2f}**, against the Carnot limit Te/(Tc − Te) = {c['carnot']:.2f}, so the second-law efficiency is {100*c['cop']/c['carnot']:.0f}%.
+""")
+    @st.fragment(run_every=1)
+    def _dg(): diag.show(p['Te'], float(Tc), p['eta'], p['fluid'], "basic_dg", flow if ss.basic_run else 0)
+    _dg()
 # Advanced lab: transient day with playback (every 10th minute is animated).
 elif page == "Advanced lab":
     st.write("Set up a 24-hour day, then play it back.")
@@ -86,11 +117,12 @@ elif page == "Advanced lab":
     plots(df); st.download_button("Download data", df.to_csv(index=False), "day.csv")
 # Missions: fixed weather, judged on engineering criteria.
 elif page == "Missions":
-    m = st.selectbox("Mission", ["Sunny day: keep doses safe","Heat wave (44 C)","Cloudy day (70% cloud)","Frugal: safe under 800 Wh"])
+    m = st.selectbox("Mission", ["Sunny day: keep doses safe","Heat wave (44 C)","Cloudy day (70% cloud)","Frugal: safe under 800 Wh","Fault drill: valve blocks 11:00-15:00"])
     p = controls("g")
     if "Heat" in m: p['peak'] = 44
     if "Cloudy" in m: p['cloud'] = .7
-    st.info("Goal: stay at 2-8 C for at least 99% of the day with no flat battery. Mission weather overrides the sliders.")
+    if "Fault drill" in m: p.update(fault="valve", fault_hour=11.0, fault_len=4.0)
+    st.info("Goal: stay at 2-8 C for at least 99% of the day with no flat battery. Mission weather and faults override the sliders. In the fault drill, find settings that keep the vaccines safe through the blockage.")
     if st.button("Run mission", type="primary"):
         df = simulate(**p); r = summary(df)
         ok = r["Time in 2-8 C (%)"]>=99 and not r["Battery flat (min)"] and ("Frugal" not in m or r["Compressor energy (Wh)"]<=800)

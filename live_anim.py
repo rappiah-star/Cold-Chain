@@ -5,8 +5,8 @@ import streamlit as st
 HTML = '<canvas width="800" height="740" style="width:100%;max-width:760px;display:block;margin:auto;cursor:pointer"></canvas>'
 
 JS = r"""
-export default function({data, parentElement}){
- const cv=parentElement.querySelector('canvas'); cv.d=data;
+export default function({data, parentElement, setTriggerValue}){
+ const cv=parentElement.querySelector('canvas'); cv.d=data; cv.trig=setTriggerValue;
  if(cv.on) return; cv.on=true; cv.sel=null; cv.userOpen=false;
  const g=cv.getContext('2d'), A='#ffb627', B='#4cd6ff', W='#eef6ff', R='#ff6b57', GR='#63e6a8';
  let o=0, v=0, spin=0, last=performance.now(), door=0; const cold=[], warm=[];
@@ -35,7 +35,7 @@ export default function({data, parentElement}){
   else if(x>240&&x<380&&y>48&&y<102) s='Condenser';
   else if(Math.hypot(x-214,y-58)<16) s='Valve';
   else if(x>30&&x<178&&y>26&&y<64) s='Evaporator';
-  else if(x>8&&x<192&&y>14&&y<266){ cv.userOpen=!cv.userOpen; cv.sel=null; return; }
+  else if(x>8&&x<192&&y>14&&y<266){ cv.userOpen=!cv.userOpen; cv.sel=null; if(cv.trig) cv.trig('door', cv.userOpen); return; }
   cv.sel=(s&&s!==cv.sel)?s:null;};
 
  function draw(now){
@@ -85,6 +85,16 @@ export default function({data, parentElement}){
   g.strokeStyle='rgba(255,140,60,'+Math.min(.7,d.QH/350+(f.includes('Condenser')?.3:0))+')'; g.lineWidth=1.5;
   for(let k=0;k<5;k++){g.beginPath();for(let y=0;y<=20;y+=2){const X=262+k*26+Math.sin(now/200+y/3+k)*3; y?g.lineTo(X,46-y):g.moveTo(X,46)}g.stroke()}
 
+
+  // temperature gauge for each component (-30 to 90 C); needle + coloured arc, red when out of normal range
+  const gauge=(cx,cy,val,name,hi)=>{const r=14,a0=Math.PI,a1=2*Math.PI,f=Math.max(0,Math.min(1,(val+30)/120)),ang=a0+f*(a1-a0);
+    g.lineWidth=4;g.lineCap='round';g.strokeStyle='#27405f';g.beginPath();g.arc(cx,cy,r,a0,a1);g.stroke();
+    g.strokeStyle=val>hi?'#ff6b57':(val<0?B:A);g.beginPath();g.arc(cx,cy,r,a0,ang);g.stroke();
+    g.lineWidth=1.5;g.strokeStyle='#fff';g.beginPath();g.moveTo(cx,cy);g.lineTo(cx+Math.cos(ang)*(r-3),cy+Math.sin(ang)*(r-3));g.stroke();
+    g.beginPath();g.arc(cx,cy,2,0,7);g.fillStyle='#fff';g.fill();
+    txt(val.toFixed(0)+'°C',cx,cy+10,val>hi?'#ff6b57':W,8); txt(name,cx,cy+19,'#9db3cc',7)};
+  gauge(220,206,d.T4,'Evaporator',20); gauge(262,206,d.T3,'Condenser',58);
+  gauge(220,243,d.T4,'Valve out',20); gauge(262,243,d.T2,'Compressor',85);
   // direction arrows along the pipe (flow direction) + numbered state points
   if(d.running){for(let k=0;k<14;k++){const u=(k*L/14+o*0)%L; const a=at(u), b=at(u+4); const ang=Math.atan2(b[1]-a[1],b[0]-a[0]);
     const hot=a[2]<9; g.save(); g.translate(a[0],a[1]); g.rotate(ang); g.fillStyle=hot?A:B; g.beginPath(); g.moveTo(7,0); g.lineTo(-4,-5.5); g.lineTo(-4,5.5); g.closePath(); g.fill(); g.restore();}}
@@ -120,7 +130,7 @@ export default function({data, parentElement}){
   if(!cv.sel){
    [['Cooling '+d.Q.toFixed(0)+' W',W],['Power '+d.W.toFixed(0)+' W',W],['COP '+d.cop.toFixed(2),W],
     [String(Math.floor(d.hour)).padStart(2,'0')+':00   air '+d.Ta.toFixed(0)+' °C',W],['Battery '+d.battery.toFixed(0)+' Wh',W],
-    [d.running?'Running':'Paused',d.running?GR:A]].forEach((r,i)=>txt(r[0],200,120+i*12,r[1],10,'left'));
+    [d.running?'Compressor running':'Compressor off',d.running?GR:A]].forEach((r,i)=>txt(r[0],200,120+i*12,r[1],10,'left'));
   } else {
    g.fillStyle='#0f2744'; g.strokeStyle='#fff'; g.lineWidth=1; g.fillRect(196,104,192,118); g.strokeRect(196,104,192,118);
    txt(cv.sel,292,120,A,12); let y=134; (d.info[cv.sel]||[]).forEach(l=>{y=wrap(l,202,y,180,8.5,10.5)}); txt('click again to close',292,216,'#9db3cc',8);
@@ -141,5 +151,10 @@ export default function({data, parentElement}){
 """
 _component = st.components.v2.component("cold_chain_live3", html=HTML, js=JS)
 
-def show_live(data, key="live_animation"):
-    _component(data=data, key=key, height=680)
+def show_live(data, key="live_animation", on_door=None):
+    """on_door(is_open) is called when the person clicks the fridge door in the picture."""
+    def _cb():
+        if on_door:
+            r = st.session_state.get(key)
+            on_door(bool(getattr(r, "door", None) if not isinstance(r, dict) else r.get("door")))
+    _component(data=data, key=key, height=680, on_door_change=_cb)
